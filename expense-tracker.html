@@ -138,7 +138,7 @@ const DEFAULT_CATS=[
 ];
 const SEEDS={
 salary:'salary,wages,payroll,payslip,net pay',
-transfer:'ib transfer,transfer to,transfer from,trf to,trf from,fund transfers,int acnt trf,own account,credit card payment,payment received,thank you,card payment,payment to card,ib payment to card',
+transfer:'ib transfer,transfer to,transfer from,trf to,trf from,fund transfers,int acnt trf,own account,credit card payment,payment received,thank you,card payment,payment to card,payment to credit card,ib payment to card',
 savings:'savings,unit trust,investment,retirement annuity,etf,tax free,tfsa',
 tax:'sars,income tax,provisional tax,tax assessed',
 otherincome:'cr interest,profit nominated,interest received,interest earned',
@@ -167,7 +167,7 @@ SEEDLIST.sort((a,b)=>b[0].trim().length-a[0].trim().length);
 const SEEDRE=SEEDLIST.map(([k,c])=>{const t=k.trim();const e=t.replace(/[.*+?^${}()|[\]\\\/]/g,'\\$&');return [new RegExp('(^|[^a-z0-9])'+e+(t.length<=4||/ $/.test(k)?'($|[^a-z0-9])':'')),c,t.length]});
 
 function defaultState(){return{v:1,
-settings:{currency:'R',paydayDay:25,weekend:'before',buffer:500,countCard:true,cardLimit:0,histCycles:6,chequeOpening:0,cardOpeningOwed:0,balanceSet:false,salaryOverride:0,theme:'auto',lastBackup:0,balSet:{cheque:false,card:false},names:{cheque:'Cheque account',card:'Credit card'}},
+settings:{currency:'R',paydayDay:25,weekend:'before',buffer:500,countCard:true,cardLimit:0,histCycles:6,chequeOpening:0,cardOpeningOwed:0,balanceSet:false,salaryOverride:0,theme:'auto',lastBackup:0,balSet:{cheque:false,card:false},balAt:{},names:{cheque:'Cheque account',card:'Credit card'}},
 categories:DEFAULT_CATS.map(c=>Object.assign({},c)),txns:[],bills:[],plan:{base:{},cycle:{}},rules:[],ignoredBills:[],meta:{created:Date.now()}}}
 
 /* ============ persistence ============ */
@@ -176,8 +176,10 @@ const UI={tab:'dashboard',tx:{q:'',acct:'all',cat:'all',range:'cycle',limit:100,
 const FH={handle:null,ok:false};
 function migrate(){const d=defaultState();S.settings=Object.assign({},d.settings,S.settings||{});S.settings.names=Object.assign({},d.settings.names,(S.settings||{}).names||{});S.plan=S.plan||{base:{},cycle:{}};S.plan.base=S.plan.base||{};S.plan.cycle=S.plan.cycle||{};S.rules=S.rules||[];S.bills=S.bills||[];S.ignoredBills=S.ignoredBills||[];S.categories=(S.categories&&S.categories.length)?S.categories:d.categories;S.txns=S.txns||[];S.meta=S.meta||{};S.settings.balSet=S.settings.balSet||{cheque:!!S.settings.balanceSet,card:!!S.settings.balanceSet};if(!S.meta.catv){S.meta.catv=2;if(!S.categories.some(c=>c.id==='tax'))S.categories.push({id:'tax',name:'Tax',kind:'expense',prio:1})}}
 function load(){try{const raw=localStorage.getItem(KEY);if(raw){S=JSON.parse(raw);migrate();return}}catch(e){console.warn(e)}S=defaultState()}
-let saveT;function save(){clearTimeout(saveT);saveT=setTimeout(doSave,250)}
-function doSave(){const json=JSON.stringify(S);try{localStorage.setItem(KEY,json);UI.saveErr=false}catch(e){if(!UI.saveErr)toast('Browser storage is full or blocked – export a backup now!','bad');UI.saveErr=true}if(FH.handle&&FH.ok)writeLinked(json)}
+let saveT=0;function save(){clearTimeout(saveT);saveT=setTimeout(doSave,250)}
+/* closing or reloading the page inside the 250 ms delay must not lose the last edit */
+function flushSave(){if(saveT)doSave()}
+function doSave(){clearTimeout(saveT);saveT=0;const json=JSON.stringify(S);try{localStorage.setItem(KEY,json);UI.saveErr=false}catch(e){if(!UI.saveErr)toast('Browser storage is full or blocked – export a backup now!','bad');UI.saveErr=true}if(FH.handle&&FH.ok)writeLinked(json)}
 function idb(){return new Promise((res,rej)=>{const r=indexedDB.open('spendtruth',1);r.onupgradeneeded=()=>r.result.createObjectStore('kv');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
 async function idbGet(k){try{const db=await idb();return await new Promise(res=>{const q=db.transaction('kv').objectStore('kv').get(k);q.onsuccess=()=>res(q.result);q.onerror=()=>res(null)})}catch(e){return null}}
 async function idbSet(k,v){try{const db=await idb();return await new Promise(res=>{const t=db.transaction('kv','readwrite');t.objectStore('kv').put(v,k);t.oncomplete=()=>res()})}catch(e){}}
@@ -271,15 +273,16 @@ const months=new Set(ex.map(t=>t.date.slice(0,7)));if(months.size<2)return guess
 const recent=[...months].sort().slice(-8);const rset=new Set(recent);
 const g={};for(const t of ex){if(!rset.has(t.date.slice(0,7)))continue;(g[keyOf(t)]=g[keyOf(t)]||[]).push(t)}
 let added=0;
-for(const key in g){if(key==='unknown'||S.ignoredBills.includes(key))continue;const list=g[key];const bm={};list.forEach(t=>{(bm[t.date.slice(0,7)]=bm[t.date.slice(0,7)]||[]).push(t)});
+for(const key in g){if(key==='unknown'||S.ignoredBills.some(k=>k===key||k.startsWith(key+' ')))continue;const list=g[key];const bm={};list.forEach(t=>{(bm[t.date.slice(0,7)]=bm[t.date.slice(0,7)]||[]).push(t)});
 const ms=Object.keys(bm);if(ms.length<2)continue;if(ms.length<Math.max(2,Math.ceil(recent.length*.6)))continue;
 if(list.length/ms.length>1.5)continue;
 const firsts=ms.sort().map(m=>bm[m][0]);const amts=firsts.map(t=>-t.amt);const mu=mean(amts);const sd=Math.sqrt(mean(amts.map(x=>(x-mu)*(x-mu))));if(mu<=0||sd/mu>.35)continue;
 const days=firsts.map(t=>+t.date.slice(8));const md=median(days);if(days.filter(d=>Math.abs(d-md)<=5).length<days.length*.7)continue;
 const catId=(function(){const c={};list.forEach(t=>c[t.cat]=(c[t.cat]||0)+1);return Object.keys(c).sort((a,b)=>c[b]-c[a])[0]})();
 const amount=Math.round(median(amts.slice(-3)));
-const ex_=S.bills.find(b=>b.key===key);
-if(ex_){if(!ex_.edited){ex_.amount=amount;ex_.day=Math.round(md);ex_.cat=catId;ex_.guess=false}}
+/* a "seen once" guess or a bill the user edited may cover these payments under another key: never list them twice */
+const ex_=S.bills.find(b=>b.key===key)||S.bills.find(b=>list.some(t=>billMatch(b,t)));
+if(ex_){if(!ex_.edited){if(ex_.guess){ex_.key=key;ex_.name=titleCase(key)}ex_.amount=amount;ex_.day=Math.round(md);ex_.cat=catId;ex_.guess=false}}
 else{S.bills.push({id:uid(),key,name:titleCase(key),amount,day:Math.round(md),cat:catId,active:true,auto:true,edited:false});added++}}
 return added}
 
@@ -427,7 +430,7 @@ function lineChart(o){const W=860,H=o.h||300,m={l:54,r:14,t:12,b:26};const all=[
 const tk=niceTicks(Math.min(0,...all),Math.max(...all,1),5);const lo=tk[0],hi=tk[tk.length-1];
 const X=x=>m.l+(x-o.x0)/((o.x1-o.x0)||1)*(W-m.l-m.r),Y=y=>m.t+(1-(y-lo)/((hi-lo)||1))*(H-m.t-m.b);let g='';
 tk.forEach(v=>{g+=`<line x1="${m.l}" x2="${W-m.r}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}" class="grid"/><text x="${m.l-6}" y="${(Y(v)+4).toFixed(1)}" text-anchor="end" class="ax">${kfmt(v)}</text>`});
-(o.xt||[]).forEach(t=>{g+=`<text x="${X(t.x).toFixed(1)}" y="${H-8}" text-anchor="middle" class="ax">${esc(t.l)}</text>`});
+(o.xt||[]).forEach(t=>{g+=`<text x="${X(t.x).toFixed(1)}" y="${H-8}" text-anchor="${t.x===o.x1?'end':'middle'}" class="ax">${esc(t.l)}</text>`});
 (o.hl||[]).forEach(l=>{g+=`<line x1="${m.l}" x2="${W-m.r}" y1="${Y(l.y).toFixed(1)}" y2="${Y(l.y).toFixed(1)}" stroke="${l.c}" stroke-dasharray="5 4" stroke-width="1.5"/><text x="${W-m.r-4}" y="${(Y(l.y)-4).toFixed(1)}" text-anchor="end" class="ax" style="fill:${l.c}">${esc(l.t)}</text>`});
 (o.vl||[]).forEach(l=>{g+=`<line x1="${X(l.x).toFixed(1)}" x2="${X(l.x).toFixed(1)}" y1="${m.t}" y2="${H-m.b}" stroke="${l.c}" stroke-width="1.5" stroke-dasharray="2 3"/><text x="${(X(l.x)+4).toFixed(1)}" y="${m.t+10}" class="ax" style="fill:${l.c}">${esc(l.t)}</text>`});
 o.series.forEach(s=>{if(!s.pts.length)return;const d=s.pts.map((p,i)=>(i?'L':'M')+X(p[0]).toFixed(1)+' '+Y(p[1]).toFixed(1)).join('');g+=`<path d="${d}" fill="none" stroke="${s.c}" stroke-width="${s.w||2.5}" ${s.dash?`stroke-dasharray="${s.dash}"`:''} stroke-linejoin="round" stroke-linecap="round"/>`});
@@ -613,9 +616,13 @@ ${f.cols.bal>=0&&f.acct==='cheque'?`<label class="f">Use it to set my balance<in
 <div class="scroll"><table><thead><tr><th>Date</th><th>Description</th><th class="num">Amount</th><th>Will be filed under</th></tr></thead><tbody>${out.slice(0,6).map(x=>{const r=classify({desc:x.desc,amt:x.amt,acct:x.acct});return `<tr><td>${fmtDate(x.date)}</td><td class="desc">${esc(x.desc)}</td><td class="num ${amtCls(x.amt)}">${money(x.amt,2)}</td><td>${esc(catName(r.cat))}${r.conf<.65?' <span class="pill warn">?</span>':''}</td></tr>`}).join('')}</tbody></table></div>
 <p class="small mute">Check the preview: money you spend should show as <b>negative</b> (red-free), income as positive. Use the toggle if it is the wrong way round.</p>
 <button class="btn pri" data-act="doimport" data-i="${i}"${p.fresh.length?'':' disabled'}>Import ${p.fresh.length} new transactions</button></div>`});return h}
-function doImport(i){const f=UI.imp[i];const out=f.kind==='pdf'?pdfRows(f):impRows(f).out;snap();if(!MODEL)rebuildModel();const r=addTxns(out);const pb=(f.kind==='pdf'&&f.setBal)?applyStatementBalances(f):false;
+/* Balances are remembered with the date they were true on (balAt). Importing older history must not move them. */
+const balOn=(acct,d)=>{const m=sum(S.txns.filter(t=>t.acct===acct&&t.date<=d).map(t=>t.amt));return acct==='cheque'?(+S.settings.chequeOpening||0)+m:(+S.settings.cardOpeningOwed||0)-m};
+function setBalOn(acct,d,v){const k=acct==='cheque'?'chequeOpening':'cardOpeningOwed';S.settings[k]=r2((+S.settings[k]||0)+v-balOn(acct,d));S.settings.balAt[acct]=d}
+const olderThanBal=(acct,d)=>!!S.settings.balAt[acct]&&d<S.settings.balAt[acct];
+function doImport(i){const f=UI.imp[i];const out=f.kind==='pdf'?pdfRows(f):impRows(f).out;snap();if(!MODEL)rebuildModel();const held=Object.entries(S.settings.balAt).map(([k,d])=>[k,d,balOn(k,d)]);const r=addTxns(out);held.forEach(h=>setBalOn(...h));const pb=(f.kind==='pdf'&&f.setBal)?applyStatementBalances(f):false;
 if(f.useBal&&f.cols.bal>=0&&f.acct==='cheque'){const withBal=out.filter(x=>x.bal!=null);if(withBal.length){const maxD=withBal.reduce((m,x)=>x.date>m?x.date:m,'');const cand=withBal.filter(x=>x.date===maxD);const desc=withBal.length>1&&withBal[0].date>=withBal[withBal.length-1].date;const pick=desc?cand[0]:cand[cand.length-1];
-const upto=sum(S.txns.filter(t=>t.acct==='cheque'&&t.date<=maxD).map(t=>t.amt));S.settings.chequeOpening=Math.round((pick.bal-upto)*100)/100;S.settings.balanceSet=true}}
+if(!olderThanBal('cheque',maxD)){setBalOn('cheque',maxD,pick.bal);S.settings.balanceSet=true}}}
 reclassify();const tr=matchTransfers();reclassify();const nb=detectBills();UI.imp.splice(i,1);A=null;const rv=getA().review.length||0;touch();
 toast('Imported '+r.added+' new ('+r.dups+' duplicates skipped).'+(pb?' Balance set from the statement.':'')+(tr?' '+tr+' card payments matched as transfers.':'')+(nb?' '+nb+' recurring bills detected.':'')+(rv?' '+rv+' need review.':''),'',true);
 if(!UI.imp.length){UI.tab=rv?'transactions':'dashboard';if(rv)UI.tx.range='review';render()}}
@@ -741,7 +748,9 @@ function stmtCheckLine(ok,text){return {ok,text}}
 function parseSbCheque(pages){const all=pages.map(p=>p.lines.map(lt).join('\n')).join('\n');
 const pm=all.match(/Statement from (\d{1,2}) ([A-Za-z]+) (\d{4}) to (\d{1,2}) ([A-Za-z]+) (\d{4})/);if(!pm)return null;
 const ps=longDate(pm[1],pm[2],pm[3]),pe=longDate(pm[4],pm[5],pm[6]);const am=all.match(/Account Number\s+([\d ]+)/);const digits=am?am[1].replace(/\D/g,''):'';
-const yearFor=(mo,d)=>{for(const y of [+pe.slice(0,4),+ps.slice(0,4)]){const s=mk(y,mo,d);if(s&&s>=addDays(ps,-1)&&s<=addDays(pe,1))return s}return mk(+pe.slice(0,4),mo,d)};
+const yearFor=(mo,d)=>{for(const y of [+pe.slice(0,4),+ps.slice(0,4)]){const s=mk(y,mo,d);if(s&&s>=addDays(ps,-1)&&s<=addDays(pe,1))return s}
+/* printed date falls outside the period (e.g. posted late): take the year that lands closest to it */
+return [+pe.slice(0,4),+ps.slice(0,4)].map(y=>mk(y,mo,d)).filter(Boolean).sort((x,y)=>Math.abs(diffDays(ps,x))-Math.abs(diffDays(ps,y)))[0]||null};
 const txns=[],warnings=[];let prev=null,opening=null,bad=0,ok=0,cont=0;
 for(const pg of pages){let hdr=null,cur=null,inT=false;
 for(const ln of pg.lines){const t=lt(ln);const cs=ln.cells;
@@ -780,7 +789,7 @@ if(!started)continue;
 const d=cs[0].t.match(/^(\d{1,2}) ([A-Za-z]{3}) (\d{2})$/);const last=cs[cs.length-1];
 if(!d||cs.length<3||!/^-?\d{1,3}(?:,\d{3})*\.\d{2}(?: ?Cr)?$/.test(last.t))continue;
 const desc=cs.slice(1,-1).map(c=>c.t).join(' ');if(/^Balance Brought Forward/i.test(desc))continue;
-const val=parseFloat(last.t.replace(/[^0-9.-]/g,''));const date=longDate(d[1],d[2],2000+ +d[3]);if(!date)continue;
+const num_=parseFloat(last.t.replace(/[^0-9.-]/g,''));const val=/Cr$/.test(last.t)?-Math.abs(num_):num_;const date=longDate(d[1],d[2],2000+ +d[3]);if(!date)continue;
 if((sec==='Credits'&&val>0)||(sec==='Debit'&&val<0))secWarn++;
 sumVals+=val;txns.push({date,desc:cleanDesc(desc),amt:r2(-val)})}}}
 if(!txns.length)return null;
@@ -805,10 +814,10 @@ return parseGeneric(pages)}
 async function readPdfFile(file){const u8=new Uint8Array(await file.arrayBuffer());const doc=await pdfLoad(u8);if(!doc.pages.length)throw PErr('struct','This PDF has no pages.');const pages=[];for(const p of doc.pages)pages.push(await pdfPageLines(doc,p));
 const res=convertPages(pages);if(!res)throw PErr('none','I could not find any transactions in this PDF. If it is a scanned image, export CSV from your bank instead.');res.pageCount=pages.length;return res}
 async function addPdfFile(file){try{const res=await readPdfFile(file);UI.imp.push({kind:'pdf',name:file.name,res,acct:res.acct,flip:false,setBal:true})}
-catch(e){toast(e.code==='encrypted'?'"'+file.name+'" is password-protected. Open it in a PDF viewer, then Print → Save as PDF (no password) and import that copy.':'Could not read "'+file.name+'": '+e.message,'bad')}}
+catch(e){toast(e.code==='encrypted'?'"'+file.name+'" is password-protected, so it cannot be read here. Download an unlocked PDF or a CSV export from your bank instead.':'Could not read "'+file.name+'": '+e.message,'bad')}}
 function pdfRows(f){return f.res.txns.map(t=>({acct:f.acct,date:t.date,desc:t.desc,amt:f.flip?-t.amt:t.amt}))}
 function vPdfCard(f,i){const r=f.res;const rows=pdfRows(f);const p=planAdd(rows);const inn=sum(rows.filter(x=>x.amt>0).map(x=>x.amt)),out=-sum(rows.filter(x=>x.amt<0).map(x=>x.amt));
-const b=r.balances,info=r.info||{};const canBal=b&&f.acct===r.acct&&((r.acct==='cheque'&&b.closing!=null)||(r.acct==='card'&&b.owed!=null));
+const b=r.balances,info=r.info||{};const canBal=b&&f.acct===r.acct&&!olderThanBal(r.acct,b.date)&&((r.acct==='cheque'&&b.closing!=null)||(r.acct==='card'&&b.owed!=null));
 return `<div class="card"><div style="display:flex;justify-content:space-between;gap:10px"><h2>${esc(f.name)} <span class="pill">PDF</span></h2><button class="btn sm dng" data-act="impdrop" data-i="${i}">Discard</button></div>
 <p style="margin:0 0 6px"><b>${esc(r.label)}</b> · ${fmtDateY(r.periodStart)} – ${fmtDateY(r.periodEnd)} · ${r.pageCount} page${r.pageCount>1?'s':''} · rules: <i>${esc(RULES[r.profile].name)}</i></p>
 ${r.checks.map(c=>`<div class="alert ${c.ok?'info':'warn'}" style="margin-bottom:4px">${c.ok?'✓':'⚠'} ${esc(c.text)}</div>`).join('')}${r.warnings.map(w=>`<div class="alert warn" style="margin-bottom:4px">⚠ ${esc(w)}</div>`).join('')}
@@ -819,17 +828,24 @@ ${r.profile==='sb-card'&&info.limit?`<p class="small mute" style="margin:0 0 6px
 <p class="small" style="margin:0 0 6px"><b>${rows.length}</b> transactions · <b class="good">${p.fresh.length} new</b>, ${p.dups} already imported · in ${money(inn)} / out ${money(out)}</p>
 <details><summary>Show all ${rows.length} transactions</summary><div class="scroll" style="max-height:320px;overflow:auto"><table><thead><tr><th>Date</th><th>Description</th><th class="num">Amount</th><th>Filed under</th></tr></thead><tbody>${rows.map(x=>{const c=classify({desc:x.desc,amt:x.amt,acct:x.acct});return `<tr><td>${fmtDate(x.date)}</td><td class="desc" title="${esc(x.desc)}">${esc(x.desc)}</td><td class="num ${amtCls(x.amt)}">${money(x.amt,2)}</td><td>${esc(catName(c.cat))}${c.conf<.65?' <span class="pill warn">?</span>':''}</td></tr>`}).join('')}</tbody></table></div></details>
 <div style="margin-top:10px"><button class="btn pri" data-act="doimport" data-i="${i}"${p.fresh.length||canBal&&f.setBal?'':' disabled'}>Import ${p.fresh.length} new transactions</button></div></div>`}
-function pdfRulesHtml(){return `<details style="margin-top:10px"><summary>How PDF statements are converted (the built-in rules)</summary>${Object.keys(RULES).map(k=>`<h3>${esc(RULES[k].name)}</h3><ul class="small" style="margin:4px 0 0;padding-left:18px">${RULES[k].how.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`).join('')}<p class="small mute">Every PDF is read entirely inside this page – the file is never uploaded. Password-protected PDFs must be saved without a password first.</p></details>`}
-function applyStatementBalances(f){const r=f.res,b=r.balances;if(!b||f.acct!==r.acct)return false;const st=S.settings;st.balSet=st.balSet||{cheque:false,card:false};
-if(r.acct==='cheque'&&b.closing!=null){const upto=sum(S.txns.filter(t=>t.acct==='cheque'&&t.date<=b.date).map(t=>t.amt));st.chequeOpening=r2(b.closing-upto);st.balSet.cheque=true}
-else if(r.acct==='card'&&b.owed!=null){const upto=sum(S.txns.filter(t=>t.acct==='card'&&t.date<=b.date).map(t=>t.amt));st.cardOpeningOwed=r2(b.owed+upto);st.balSet.card=true;const i=r.info||{};if(i.limit)st.cardLimit=i.limit;S.cardInfo={limit:i.limit||0,minDue:i.minDue||0,due:i.due||null,rate:i.rate||0,interest:i.interest||0,closing:b.owed,asAt:b.date}}
+function pdfRulesHtml(){return `<details style="margin-top:10px"><summary>How PDF statements are converted (the built-in rules)</summary>${Object.keys(RULES).map(k=>`<h3>${esc(RULES[k].name)}</h3><ul class="small" style="margin:4px 0 0;padding-left:18px">${RULES[k].how.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`).join('')}<p class="small mute">Every PDF is read entirely inside this page – the file is never uploaded. Password-protected PDFs cannot be read; download an unlocked PDF or a CSV export from your bank instead. Copies made with a browser's Print → Save as PDF usually do not work either.</p></details>`}
+function applyStatementBalances(f){const r=f.res,b=r.balances;if(!b||f.acct!==r.acct||olderThanBal(r.acct,b.date))return false;const st=S.settings;st.balSet=st.balSet||{cheque:false,card:false};
+if(r.acct==='cheque'&&b.closing!=null){setBalOn('cheque',b.date,b.closing);st.balSet.cheque=true}
+else if(r.acct==='card'&&b.owed!=null){setBalOn('card',b.date,b.owed);st.balSet.card=true;const i=r.info||{};if(i.limit)st.cardLimit=i.limit;S.cardInfo={limit:i.limit||0,minDue:i.minDue||0,due:i.due||null,rate:i.rate||0,interest:i.interest||0,closing:b.owed,asAt:b.date}}
 else return false;st.balanceSet=!!st.balSet.cheque&&(!!st.balSet.card||!S.txns.some(t=>t.acct==='card'));return true}
 
 /* ============ shell, events ============ */
 function header(a){const tabs=[['dashboard','Dashboard'],['plan','Plan'],['transactions','Transactions'],['bills','Bills'],['insights','Insights'],['import','Import'],['settings','Settings & data']];
 return `<header class="top"><div class="brand">Spend<span>Truth</span></div><nav>${tabs.map(t=>`<button data-act="tab" data-v="${t[0]}" class="${UI.tab===t[0]?'on':''}">${t[1]}${t[0]==='transactions'&&a.review&&a.review.length?`<span class="badge">${a.review.length}</span>`:''}</button>`).join('')}</nav><div class="asof">${a.empty?'No data yet':'Data through '+fmtDateY(a.last)+' · stays on this PC'}</div></header>`}
 function view(a){switch(UI.tab){case 'plan':return vPlan(a);case 'transactions':return vTransactions(a);case 'bills':return vBills(a);case 'insights':return vInsights(a);case 'import':return vImport(a);case 'settings':return vSettings(a);default:return vDashboard(a)}}
-function render(){const y=window.scrollY;document.documentElement.dataset.theme=S.settings.theme||'auto';const a=getA();$('#app').innerHTML=header(a)+'<main class="wrap">'+view(a)+'</main>';window.scrollTo(0,y)}
+/* An edit fires "change" while the user is still clicking or tabbing to the next control. Redrawing right then would
+   swallow that click and drop the keyboard focus, so redraws caused by "change" wait until the click/focus has landed. */
+const RD={hold:false,want:false,down:false,t:0};
+function flushRender(){clearTimeout(RD.t);if(RD.want)render()}
+const ctlKey=el=>el.tagName+'|'+el.id+'|'+JSON.stringify(Object.assign({},el.dataset));
+function render(){if(RD.hold){RD.want=true;return}RD.want=false;const f=document.activeElement,fk=f&&f.closest('#app')?ctlKey(f):null;draw();
+if(fk){const el=$$(f.tagName,$('#app')).find(x=>ctlKey(x)===fk);if(el){el.focus({preventScroll:true});if(el.tagName==='INPUT'&&/^(text|number)$/.test(el.type))el.select()}}}
+function draw(){const y=window.scrollY;document.documentElement.dataset.theme=S.settings.theme||'auto';const a=getA();$('#app').innerHTML=header(a)+'<main class="wrap">'+view(a)+'</main>';window.scrollTo(0,y)}
 function updTx(){const el=$('#txlist');if(el)el.innerHTML=txRows(getA())}
 function openModal(html){const m=$('#modal');m.innerHTML=html;if(!m.open)m.showModal()}
 function closeModal(){const m=$('#modal');if(m.open)m.close()}
@@ -842,8 +858,7 @@ balances(){UI.tab='dashboard';render();window.scrollTo(0,0)},
 allalerts(){openModal('<h2>All notices</h2>'+alertsHtml(getA())+'<div class="row"><button class="btn" data-act="closemodal">Close</button></div>')},
 closemodal(){closeModal()},
 setbal(){const a=getA();const chq=parseFloat($('#b-chq').value),card=parseFloat($('#b-card').value);if(isNaN(chq)||isNaN(card)){toast('Enter both numbers','bad');return}
-const sc=sum(S.txns.filter(t=>t.acct==='cheque').map(t=>t.amt)),sk=sum(S.txns.filter(t=>t.acct==='card').map(t=>t.amt));
-S.settings.chequeOpening=Math.round((chq-sc)*100)/100;S.settings.cardOpeningOwed=Math.round((card+sk)*100)/100;S.settings.balanceSet=true;S.settings.balSet={cheque:true,card:true};touch();toast('Balances saved')},
+setBalOn('cheque',a.last,chq);setBalOn('card',a.last,card);S.settings.balanceSet=true;S.settings.balSet={cheque:true,card:true};touch();toast('Balances saved')},
 demo(){if(S.txns.length&&!confirm('Replace your current data with demo data?'))return;snap();makeDemo();UI.tab='dashboard';touch();window.scrollTo(0,0);toast('Demo data loaded – 6 months of invented transactions.')},
 wipe(){if(!confirm('Erase ALL transactions, plans and settings stored in this browser? Download a backup first if unsure.'))return;if(!confirm('This cannot be undone. Erase everything?'))return;S=defaultState();UNDO=[];rebuildModel();UI.imp=[];UI.tab='dashboard';touch()},
 exportjson(){download('spend-truth-backup-'+todayStr()+'.json',JSON.stringify(S));S.settings.lastBackup=Date.now();save();render();toast('Backup downloaded – keep it somewhere safe.')},
@@ -899,7 +914,10 @@ catname(el){const c=S.categories.find(x=>x.id===el.dataset.id);if(c&&el.value.tr
 document.addEventListener('click',e=>{const el=e.target.closest('[data-act]');if(!el)return;if(el.tagName==='A')e.preventDefault();const f=ACT[el.dataset.act];if(f)f(el,e)});
 document.addEventListener('change',e=>{const t=e.target;if(t.id==='file'){handleFiles(t.files);return}
 if(t.id==='restorefile'){const f=t.files[0];if(!f)return;f.text().then(txt=>{try{const o=JSON.parse(txt);if(!o||!Array.isArray(o.txns)||!o.settings)throw 0;if(!confirm('Replace everything currently stored with this backup ('+o.txns.length+' transactions)?'))return;snap();S=o;migrate();rebuildModel();UI.imp=[];touch();toast('Backup restored')}catch(x){toast('That file is not a Spend Truth backup','bad')}});t.value='';return}
-const el=t.closest('[data-chg]');if(el&&CHG[el.dataset.chg])CHG[el.dataset.chg](el,e)});
+const el=t.closest('[data-chg]');if(el&&CHG[el.dataset.chg]){RD.hold=true;try{CHG[el.dataset.chg](el,e)}finally{RD.hold=false}clearTimeout(RD.t);if(RD.want)RD.t=setTimeout(flushRender,RD.down?600:0)}});
+document.addEventListener('pointerdown',()=>{RD.down=true},true);
+for(const ev of ['pointerup','pointercancel'])document.addEventListener(ev,()=>{RD.down=false;if(RD.want){clearTimeout(RD.t);RD.t=setTimeout(flushRender,0)}},true);
+window.addEventListener('pagehide',flushSave);document.addEventListener('visibilitychange',()=>{if(document.hidden)flushSave()});
 let _tq;document.addEventListener('input',e=>{const el=e.target.closest('[data-inp]');if(!el)return;
 if(el.dataset.inp==='afford'){UI.aff=el.value;const o=$('#aff-out');if(o)o.innerHTML=affordHtml(getA(),parseFloat(el.value))}
 else if(el.dataset.inp==='txq'){UI.tx.q=el.value;UI.tx.limit=100;clearTimeout(_tq);_tq=setTimeout(updTx,150)}});
